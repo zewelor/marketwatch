@@ -62,13 +62,17 @@ sends are retried on later checks and expire after three hours.
 ## Verify locally
 
 Requires Docker Compose, `flock`, and `mise`. [mise.toml](mise.toml) pins Go
-and selects the latest releases of `just` and `droast`:
+and selects the latest releases of `just` and `droast`. [.tool-versions](.tool-versions)
+pins golangci-lint.
 
 ```sh
 mise install
 mise exec -- just verify
 ```
 
+`mise exec -- just lint` checks Go formatting, runs `go vet` and checks error handling.
+When installing golangci-lint manually, put the exact release from
+`.tool-versions` on `PATH` before running `just` directly.
 `just test` runs the Go suite with the race detector and a disposable PostgreSQL
 fixture. Invocations by the same user on the same host wait for the fixture lock,
 including across checkouts. Test logs and state snapshots are in `artifacts/e2e/`.

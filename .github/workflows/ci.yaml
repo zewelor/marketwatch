@@ -43,14 +43,17 @@ jobs:
           cache: true
       - name: Check Go module files
         run: go mod tidy -diff
-      - name: Format and vet
-        run: |
-          test -z "$(gofmt -l cmd internal scripts)"
-          go vet ./...
+      - name: Install golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version-file: .tool-versions
+          install-only: true
       - name: Install just
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends just
+      - name: Check formatting, vet and lint
+        run: just lint
       - name: Run E2E tests
         run: |
           status=0
