@@ -29,8 +29,8 @@
   failures or unresolved concerns. Reassess property-based, stateful/model-based,
   and formal methods when contracts, state transitions, or concurrency change;
   record the decision, benefit and cost in the task plan.
-- Canonical commands: `just verify` (format, vet, race-enabled E2E, amd64/arm64
-  binaries), `just test`, `droast --no-roast Dockerfile`,
+- Canonical commands: `just verify` (format, vet, lint, race-enabled E2E,
+  amd64/arm64 binaries), `just test`, `droast --no-roast Dockerfile`,
   `just show_dockerignore`, and `just image`. E2E artifacts go
   under `artifacts/e2e/`. Keep the root `.dockerignore`; after changing Docker
   inputs, run `just show_dockerignore` and inspect the filtered files and size.

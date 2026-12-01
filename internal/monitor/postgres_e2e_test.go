@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -126,7 +127,7 @@ func postgresTestStateJSON(t *testing.T) ([]byte, bool) {
 	}
 	var data []byte
 	if err := conn.QueryRow(context.Background(), "SELECT state::text FROM "+testStateTable+" WHERE id = true").Scan(&data); err != nil {
-		if err == pgx.ErrNoRows {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, false
 		}
 		t.Fatalf("read PostgreSQL state: %v", err)

@@ -30,9 +30,12 @@ test:
     mkdir -p artifacts/e2e
     MARKETWATCH_ARTIFACT_DIR="{{justfile_directory()}}/artifacts/e2e" go test -race ./... -count=1 -json > artifacts/e2e/results.jsonl
 
-verify:
+lint:
     test -z "$(gofmt -l cmd internal scripts)"
     go vet ./...
+    golangci-lint run ./...
+
+verify: lint
     just test
     just build
 
