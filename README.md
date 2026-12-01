@@ -76,13 +76,3 @@ When installing golangci-lint manually, put the exact release from
 `just test` runs the Go suite with the race detector and a disposable PostgreSQL
 fixture. Invocations by the same user on the same host wait for the fixture lock,
 including across checkouts. Test logs and state snapshots are in `artifacts/e2e/`.
-
-## Continuous integration
-
-Pull requests run the race-enabled tests with PostgreSQL, lint the Dockerfile,
-smoke-test the native image, and build for Linux amd64 and arm64. Changes
-limited to this README, `AGENTS.md`, Renovate configuration, or skill metadata
-skip the workflow.
-
-Main runs queue from verification through
-publication in the order they start waiting.
