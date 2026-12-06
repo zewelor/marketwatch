@@ -30,22 +30,6 @@ type quote struct {
 	fetchedAt, sourceUpdatedAt time.Time
 }
 
-func quoteFreshness(q quote, maxAge time.Duration) error {
-	if maxAge == 0 {
-		return nil // provider has no documented source timestamp
-	}
-	switch age := q.fetchedAt.Sub(q.sourceUpdatedAt); {
-	case q.sourceUpdatedAt.IsZero():
-		return errors.New("missing or invalid market source timestamp")
-	case age < -time.Minute:
-		return errors.New("market source timestamp is in the future")
-	case age > maxAge:
-		return fmt.Errorf("stale market source timestamp (age %s, limit %s)", age.Round(time.Second), maxAge)
-	default:
-		return nil
-	}
-}
-
 func readBody(resp *http.Response) ([]byte, error) {
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
