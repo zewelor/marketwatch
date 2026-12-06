@@ -20,7 +20,7 @@ func TestE2ECoinGecko(t *testing.T) {
 	var timestamp string
 	var btcDay = "null"
 	var btcWeek = "-13"
-	var wantID = "bitcoin,ethereum,dogecoin"
+	const wantID = "bitcoin,ethereum,dogecoin"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		requestCount++
 		q := req.URL.Query()
@@ -81,6 +81,11 @@ func TestE2ECoinGecko(t *testing.T) {
 	h.options.DryRun = false
 	h.run(false)
 	h.sent(3)
+	for _, alert := range h.messages {
+		if strings.Contains(alert.Get("message"), "CoinLore") || strings.Contains(alert.Get("title"), "CoinLore") {
+			t.Fatal("CoinGecko alert was labeled CoinLore")
+		}
+	}
 }
 
 func TestE2ESwitchToCoinGeckoKeepsPendingAlert(t *testing.T) {
