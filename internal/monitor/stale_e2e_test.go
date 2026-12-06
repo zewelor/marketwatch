@@ -132,7 +132,7 @@ func TestE2EStaleQuotesAndPending(t *testing.T) {
 }
 
 func TestE2EStaleQuoteSeriesRestart(t *testing.T) {
-	for _, cause := range []string{"gap", "incomplete", "change", "coin set", "required window"} {
+	for _, cause := range []string{"gap", "incomplete", "change", "same-hour change", "coin set", "required window"} {
 		t.Run(cause, func(t *testing.T) {
 			h := newHarness(t, `rules:
  - {coin: btc, above: 1000}
@@ -157,6 +157,9 @@ func TestE2EStaleQuoteSeriesRestart(t *testing.T) {
 				h.now = start.Add(time.Hour)
 				h.prices("100", "not-required", "0", "50", "0", "not-required")
 			case "change":
+				h.prices("100", "not-required", "0", "50", "1", "not-required")
+			case "same-hour change":
+				h.now = start.Add(-40 * time.Minute)
 				h.prices("100", "not-required", "0", "50", "1", "not-required")
 			case "coin set":
 				h.config("rules:\n - {coin: btc, above: 1000}\n")
