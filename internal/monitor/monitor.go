@@ -113,12 +113,19 @@ func (r *Runner) Run(ctx context.Context, opts Options) (result error) {
 		}
 	}
 	quotes, fetchErr := r.fetch(ctx, rules)
+	stale := false
 	if fetchErr != nil {
 		r.Logger.Error("market_unavailable", "reason", fetchErr.Error())
 		failures = append(failures, fetchErr)
+	} else {
+		state.observation, stale = observeMarket(state.observation, rules, quotes)
+		if stale {
+			r.Logger.Error("market_quotes_stale", "source", coinLore.Name, "hour", state.observation.Hour, "minimum_consecutive_observations", staleQuoteCount)
+			failures = append(failures, errors.New("suspected frozen CoinLore quotes"))
+		}
 	}
 	for _, rule := range rules {
-		if fetchErr != nil {
+		if fetchErr != nil || stale {
 			continue
 		}
 		q, ok := quotes[rule.Coin]

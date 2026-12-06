@@ -21,8 +21,9 @@ type RuleState struct {
 	Pending     *Pending `json:"pending,omitempty"`
 }
 type State struct {
-	Version int                   `json:"version"`
-	Rules   map[string]*RuleState `json:"rules"`
+	observation *marketObservation
+	Version     int                   `json:"version"`
+	Rules       map[string]*RuleState `json:"rules"`
 }
 
 func emptyState() State {
