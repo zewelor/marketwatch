@@ -1,6 +1,6 @@
 # Marketwatch
 
-Marketwatch checks CoinLore cryptocurrency prices in USD and sends Pushover
+Marketwatch checks cryptocurrency prices in USD (CoinLore by default) and sends Pushover
 alerts. Each run checks once and exits. PostgreSQL remembers active alerts and
 pending deliveries between runs.
 
@@ -36,6 +36,26 @@ to preserve alert state across recovery.
 
 With Go 1.27.4, run from source with
 `go run ./cmd/marketwatch check --config config.yaml --dry-run`.
+
+## Market data source
+
+Leave `MARKETWATCH_PROVIDER` unset (or set to `coinlore`) to keep the default.
+Set `MARKETWATCH_PROVIDER=coingecko` and pass a CoinGecko Demo key in
+`COINGECKO_DEMO_API_KEY` to opt in. In Docker, pass both environment variables
+with `--env`, without putting the secret value on the command line. The key is
+sent in the `x-cg-demo-api-key` header, never in the query string. A check uses
+one [CoinGecko Demo request](https://docs.coingecko.com/demo/reference/coins-markets)
+for the mapped BTC, ETH, and DOGE configured in its rules; there is no fallback.
+Other coins remain available on CoinLore and error explicitly on CoinGecko.
+
+CoinGecko supplies USD prices, 24h and 7d changes, and per-coin `last_updated`;
+fetch time is not a substitute. Missing or invalid timestamps, timestamps more
+than a minute in the future, and quotes older than ten minutes skip the affected
+rules and fail the check. The ten-minute cutoff allows several provider refresh
+intervals without treating an hour-old quote as current. Healthy coins still
+evaluate, and pending deliveries keep their existing retry/expiry behavior.
+Rule IDs and existing notification state survive a switch; prices and percentage
+values can differ between providers, especially near a threshold.
 
 ## Rules
 

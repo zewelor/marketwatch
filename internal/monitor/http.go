@@ -25,9 +25,9 @@ var coinLore = struct {
 }
 
 type quote struct {
-	price, day, week          float64
-	priceErr, dayErr, weekErr error
-	fetchedAt                 time.Time
+	price, day, week           float64
+	priceErr, dayErr, weekErr  error
+	fetchedAt, sourceUpdatedAt time.Time
 }
 
 func readBody(resp *http.Response) ([]byte, error) {
