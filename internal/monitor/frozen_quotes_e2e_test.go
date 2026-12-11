@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func TestE2EFrozenQuotes(t *testing.T) {
@@ -58,25 +60,10 @@ func TestE2EFrozenQuotes(t *testing.T) {
 	}
 
 	conn := connectPostgresTest(t, "marketwatch_test")
-	checkFrozenObservation := func() {
-		t.Helper()
-		var hour string
-		var consecutive int
-		err := conn.QueryRow(context.Background(), `SELECT quote_observation->>'hour',
-			(quote_observation->>'consecutive')::int FROM public.marketwatch_state WHERE id = true`).Scan(&hour, &consecutive)
-		if err != nil {
-			t.Fatal(err)
-		}
-		wantHour := h.now.UTC().Truncate(time.Hour).Format(time.RFC3339)
-		if hour != wantHour || consecutive != 5 {
-			t.Fatalf("stored observation: hour=%s consecutive=%d, want hour=%s consecutive=5", hour, consecutive, wantHour)
-		}
-	}
-
 	h.options.DryRun = false
 	h.pushStatus = 503
 	err = h.run(true)
-	checkFrozenObservation()
+	h.checkObservation(conn, 5)
 	if !strings.Contains(err.Error(), "suspected frozen CoinLore quotes") || !strings.Contains(h.logs.String(), "market_quotes_suspected_frozen") {
 		t.Fatalf("missing freeze diagnosis: %v; %s", err, h.logs.String())
 	}
@@ -87,7 +74,7 @@ func TestE2EFrozenQuotes(t *testing.T) {
 	}
 	h.pushStatus = 200
 	h.run(true) // Same-hour retry remains frozen and can deliver queued work.
-	checkFrozenObservation()
+	h.checkObservation(conn, 5)
 	h.sent(3)
 	for _, i := range []int{1, 2} {
 		if h.messages[i].Get("message") != "queued before freeze" {
@@ -107,31 +94,48 @@ func TestE2EFrozenQuotes(t *testing.T) {
 	events.check(h, []string{"/fixture-check/start", "/fixture-check/fail", "/fixture-check/start", "/fixture-check/fail", "/fixture-check/start", "/fixture-check"})
 }
 
+func (h *harness) checkObservation(conn *pgx.Conn, wantCount int) {
+	h.t.Helper()
+	var hour string
+	var consecutive int
+	err := conn.QueryRow(context.Background(), `SELECT quote_observation->>'hour',
+		(quote_observation->>'consecutive')::int FROM public.marketwatch_state WHERE id = true`).Scan(&hour, &consecutive)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	wantHour := h.now.UTC().Truncate(time.Hour).Format(time.RFC3339)
+	if hour != wantHour || consecutive != wantCount {
+		h.t.Fatalf("step %d: stored hour=%s consecutive=%d, want hour=%s consecutive=%d", h.step, hour, consecutive, wantHour, wantCount)
+	}
+}
+
 func TestE2EQuoteSeriesContinuity(t *testing.T) {
 	h := newHarness(t, fourRules)
+	conn := connectPostgresTest(t, "marketwatch_test")
+	runAfter := func(elapsed time.Duration, wantCount int) {
+		t.Helper()
+		h.now = h.now.Add(elapsed)
+		err := h.run(wantCount >= 5)
+		if err != nil && !strings.Contains(err.Error(), "suspected frozen CoinLore quotes") {
+			t.Fatalf("observation %d: expected freeze, got %v", wantCount, err)
+		}
+		h.checkObservation(conn, wantCount)
+	}
+
 	h.prices("90", "1", "", "60", "1", "2")
 	h.run(false) // BTC's 7d change is unused.
-	h.now = h.now.Add(59 * time.Minute)
-	h.run(false)
-	for range 3 {
-		h.now = h.now.Add(time.Hour)
-		h.run(false)
+	runAfter(59*time.Minute, 1)
+	runAfter(time.Minute, 2) // 12:59 and 13:00 fall in different UTC hours.
+	runAfter(2*time.Hour, 1) // A missing hour breaks the series.
+	for count := 2; count <= 6; count++ {
+		runAfter(time.Hour, count)
 	}
-	h.now = h.now.Add(2 * time.Hour)
-	h.run(false) // A missing UTC hour breaks a four-observation series.
-	for range 3 {
-		h.now = h.now.Add(time.Hour)
-		h.run(false)
-	}
-	h.now = h.now.Add(time.Minute)
-	h.run(true) // 12:59 to 13:00 are distinct UTC hours.
-	h.now = h.now.Add(time.Hour)
-	h.prices("90", "2", "", "60", "1", "2")
-	h.run(false) // A change in the used 24h value restores normal evaluation.
-	for range 3 {
-		h.now = h.now.Add(time.Hour)
-		h.run(false)
-	}
+
+	h.prices("90", "2", "", "60", "1", "2") // Only BTC's 24h change moves.
+	runAfter(time.Hour, 1)
+	h.prices("90", "2", "", "60", "1", "3") // Only ETH's 7d change moves.
+	runAfter(time.Hour, 1)
+
 	h.now = h.now.Add(time.Hour)
 	h.prices("90", "2", "", "50", "1", "invalid")
 	h.run(true)
@@ -139,30 +143,22 @@ func TestE2EQuoteSeriesContinuity(t *testing.T) {
 	if !strings.Contains(h.logs.String(), "rule_skipped") || strings.Contains(h.logs.String(), "market_quotes_suspected_frozen") {
 		t.Fatal("partial data did not use the existing rule error path")
 	}
-	h.prices("90", "2", "", "60", "1", "2")
-	h.run(false) // The partial run interrupted the previous series even within this hour.
-	for range 3 {
-		h.now = h.now.Add(time.Hour)
-		h.run(false)
-	}
-	h.now = h.now.Add(time.Hour)
+	h.prices("90", "2", "", "60", "1", "3")
+	runAfter(0, 1) // The partial run interrupted the series even within this hour.
+
 	h.config(oneRule)
-	h.run(false) // Same BTC values with ETH removed are a different set.
-	for range 3 {
-		h.now = h.now.Add(time.Hour)
-		h.run(false)
+	runAfter(time.Hour, 1) // Removing ETH changes the monitored set.
+	for count := 2; count <= 5; count++ {
+		runAfter(time.Hour, count)
 	}
+	h.prices("91", "2", "", "60", "1", "3")
+	runAfter(time.Hour, 1) // A percentage-only rule still tracks the USD price.
+
 	h.now = h.now.Add(time.Hour)
 	h.marketStatus = 503
 	h.run(true)
 	h.marketStatus = 200
-	h.run(false) // An upstream failure also interrupted the series.
-	for range 3 {
-		h.now = h.now.Add(time.Hour)
-		h.run(false)
-	}
-	h.now = h.now.Add(time.Hour)
-	h.run(true)
+	runAfter(0, 1) // The failed fetch interrupted the series.
 }
 
 func TestE2EQuoteObservationMigration(t *testing.T) {
