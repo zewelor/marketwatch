@@ -57,9 +57,26 @@ func TestE2EFrozenQuotes(t *testing.T) {
 		t.Fatal("dry-run changed alert state")
 	}
 
+	conn := connectPostgresTest(t, "marketwatch_test")
+	checkFrozenObservation := func() {
+		t.Helper()
+		var hour string
+		var consecutive int
+		err := conn.QueryRow(context.Background(), `SELECT quote_observation->>'hour',
+			(quote_observation->>'consecutive')::int FROM public.marketwatch_state WHERE id = true`).Scan(&hour, &consecutive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantHour := h.now.UTC().Truncate(time.Hour).Format(time.RFC3339)
+		if hour != wantHour || consecutive != 5 {
+			t.Fatalf("stored observation: hour=%s consecutive=%d, want hour=%s consecutive=5", hour, consecutive, wantHour)
+		}
+	}
+
 	h.options.DryRun = false
 	h.pushStatus = 503
 	err = h.run(true)
+	checkFrozenObservation()
 	if !strings.Contains(err.Error(), "suspected frozen CoinLore quotes") || !strings.Contains(h.logs.String(), "market_quotes_suspected_frozen") {
 		t.Fatalf("missing freeze diagnosis: %v; %s", err, h.logs.String())
 	}
@@ -70,6 +87,7 @@ func TestE2EFrozenQuotes(t *testing.T) {
 	}
 	h.pushStatus = 200
 	h.run(true) // Same-hour retry remains frozen and can deliver queued work.
+	checkFrozenObservation()
 	h.sent(3)
 	for _, i := range []int{1, 2} {
 		if h.messages[i].Get("message") != "queued before freeze" {
