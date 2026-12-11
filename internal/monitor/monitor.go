@@ -117,9 +117,12 @@ func (r *Runner) Run(ctx context.Context, opts Options) (result error) {
 		r.Logger.Error("market_unavailable", "reason", fetchErr.Error())
 		failures = append(failures, fetchErr)
 	}
+	values := make(map[string]float64, len(rules))
+	coins := map[string]map[string]*float64{}
+	var hour time.Time
 	for _, rule := range rules {
 		if fetchErr != nil {
-			continue
+			break
 		}
 		q, ok := quotes[rule.Coin]
 		var dataErr error
@@ -136,6 +139,32 @@ func (r *Runner) Run(ctx context.Context, opts Options) (result error) {
 			failures = append(failures, fmt.Errorf("rule %q: %w", rule.ID, dataErr))
 			continue
 		}
+		values[rule.ID] = value
+		hour = q.fetchedAt.Truncate(time.Hour)
+		if coins[rule.Coin] == nil {
+			coins[rule.Coin] = map[string]*float64{"price_usd": &q.price}
+		}
+		if rule.Window != WindowNone {
+			coins[rule.Coin][string(rule.Window)] = &value
+		}
+	}
+	frozen := false
+	if len(values) == len(rules) {
+		state.quoteObservation = observeQuotes(state.quoteObservation, hour, coins)
+		frozen = state.quoteObservation.Consecutive >= frozenQuoteThreshold
+		if frozen {
+			r.Logger.Warn("market_quotes_suspected_frozen", "hour", hour, "consecutive", state.quoteObservation.Consecutive, "coins", len(coins), "dry_run", opts.DryRun)
+			failures = append(failures, errors.New("suspected frozen CoinLore quotes"))
+		}
+	} else {
+		state.quoteObservation = nil
+	}
+	for _, rule := range rules {
+		value, ok := values[rule.ID]
+		if frozen || !ok {
+			continue
+		}
+		q := quotes[rule.Coin]
 		evaluated++
 		rs := state.Rules[rule.ID]
 		decision := "unchanged"

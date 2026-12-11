@@ -114,7 +114,7 @@ func openState(parent context.Context, dryRun bool) (_ *postgresStore, _ State, 
 			return nil, State{}, fmt.Errorf("encode initial state: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `CREATE TABLE public.marketwatch_state (
-			id boolean PRIMARY KEY DEFAULT true CHECK (id), state jsonb NOT NULL
+			id boolean PRIMARY KEY DEFAULT true CHECK (id), state jsonb NOT NULL, quote_observation jsonb
 		)`); err != nil {
 			return nil, State{}, databaseError("create state table", err)
 		}
@@ -122,11 +122,32 @@ func openState(parent context.Context, dryRun bool) (_ *postgresStore, _ State, 
 			return nil, State{}, databaseError("initialize state", err)
 		}
 	} else if table != nil {
-		var data []byte
-		if err := tx.QueryRow(ctx, `SELECT state FROM public.marketwatch_state WHERE id = true`).Scan(&data); err != nil {
+		var hasObservation bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (
+			SELECT FROM information_schema.columns
+			WHERE table_schema = 'public' AND table_name = 'marketwatch_state' AND column_name = 'quote_observation'
+		)`).Scan(&hasObservation); err != nil {
+			return nil, State{}, databaseError("find quote observation column", err)
+		}
+		if !hasObservation && !dryRun {
+			if _, err := tx.Exec(ctx, `ALTER TABLE public.marketwatch_state ADD COLUMN quote_observation jsonb`); err != nil {
+				return nil, State{}, databaseError("add quote observation column", err)
+			}
+			hasObservation = true
+		}
+		query := `SELECT state, quote_observation FROM public.marketwatch_state WHERE id = true`
+		if !hasObservation {
+			query = `SELECT state, NULL::jsonb FROM public.marketwatch_state WHERE id = true`
+		}
+		var data, observation []byte
+		if err := tx.QueryRow(ctx, query).Scan(&data, &observation); err != nil {
 			return nil, State{}, databaseError("read state", err)
 		}
 		state, err = decodeState(data)
+		if err != nil {
+			return nil, State{}, err
+		}
+		state.quoteObservation, err = decodeQuoteObservation(observation)
 		if err != nil {
 			return nil, State{}, err
 		}
@@ -145,6 +166,13 @@ func (s *postgresStore) save(parent context.Context, state State) error {
 	if _, err := decodeState(data); err != nil {
 		return err
 	}
+	var observation []byte
+	if state.quoteObservation != nil {
+		observation, err = json.Marshal(state.quoteObservation)
+		if err != nil {
+			return fmt.Errorf("encode quote observation: %w", err)
+		}
+	}
 	ctx, cancel := context.WithTimeout(parent, databaseTimeout)
 	defer cancel()
 	tx, err := s.conn.Begin(ctx)
@@ -152,7 +180,7 @@ func (s *postgresStore) save(parent context.Context, state State) error {
 		return databaseError("begin state save", err)
 	}
 	defer tx.Rollback(ctx)
-	tag, err := tx.Exec(ctx, `UPDATE public.marketwatch_state SET state = $1 WHERE id = true`, data)
+	tag, err := tx.Exec(ctx, `UPDATE public.marketwatch_state SET state = $1, quote_observation = $2 WHERE id = true`, data, observation)
 	if err != nil {
 		return databaseError("save state", err)
 	}
