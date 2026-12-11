@@ -3,7 +3,7 @@ package monitor
 import (
 	"encoding/json"
 	"errors"
-	"maps"
+	"reflect"
 	"time"
 
 	"marketwatch/internal/catalog"
@@ -20,9 +20,7 @@ type quoteObservation struct {
 
 func observeQuotes(previous *quoteObservation, hour time.Time, coins map[string]map[string]*float64) *quoteObservation {
 	current := &quoteObservation{Hour: hour, Consecutive: 1, Coins: coins}
-	if previous != nil && maps.EqualFunc(previous.Coins, coins, func(a, b map[string]*float64) bool {
-		return maps.EqualFunc(a, b, func(a, b *float64) bool { return *a == *b })
-	}) {
+	if previous != nil && reflect.DeepEqual(previous.Coins, coins) {
 		switch {
 		case hour.Equal(previous.Hour):
 			current.Consecutive = previous.Consecutive

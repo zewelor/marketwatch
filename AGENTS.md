@@ -36,3 +36,10 @@
   inputs, run `just show_dockerignore` and inspect the filtered files and size.
 - Use `git --no-pager` for automated Git inspection. Do not change the global
   pager setting.
+
+## North Star
+
+Changing the market data provider should preserve the user's rules, active
+alerts, and pending deliveries for the same assets. Favor unambiguous asset
+identity over matching by symbol alone. Keep provider-specific identifiers
+and response formats at the data source boundary.
