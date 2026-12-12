@@ -10,7 +10,10 @@ pending deliveries between runs.
    thresholds.
 2. Set `DB_HOST`, `DB_NAME`, `DB_USER` and `DB_PASSWORD` for a direct read/write
    connection to PostgreSQL 18+. The role needs to create the state table in
-   `public` on the first real run and read and write its row afterwards.
+   `public` on the first real run and read and write its row afterwards. On
+   upgrade from the original schema, a real check automatically adds one
+   nullable column; the role must own the table for that migration. Older
+   State v2 builds can still read and update their original column.
 3. Preview a check with Docker (Linux amd64/arm64):
 
 ```sh
@@ -59,6 +62,15 @@ or at zero for thresholds of 0.5% or less. Price rules rearm once the price
 moves more than 0.5% of the threshold back past the triggering level. Failed
 sends are retried on later checks and expire after three hours.
 
+Five identical, complete hourly UTC observations (prices plus the percentage
+windows used by the rules) suggest a frozen CoinLore response, not proof of
+an outage. Only one observation per hour counts. A changed set or an hour
+without a complete observation restarts the series. On a suspected freeze the
+check fails, pings Healthchecks `/fail` when configured, and neither creates
+nor rearms price alerts. Previously queued alerts still retry and expire as
+before. A changed complete observation resumes normal evaluation. Dry-run
+shows the decision without migrating, recording observations or sending pings.
+
 ## Verify locally
 
 Requires Docker Compose, `flock`, and `mise`. [mise.toml](mise.toml) pins Go
@@ -75,4 +87,7 @@ When installing golangci-lint manually, put the exact release from
 `.tool-versions` on `PATH` before running `just` directly.
 `just test` runs the Go suite with the race detector and a disposable PostgreSQL
 fixture. Invocations by the same user on the same host wait for the fixture lock,
-including across checkouts. Test logs and state snapshots are in `artifacts/e2e/`.
+including across checkouts. Frozen-quote coverage uses a stub API and covers
+the threshold, same-hour retries, interrupted series, alert recovery, pending
+deliveries, Healthchecks and the v2 schema upgrade/rollback contract.
+Test logs and state snapshots are in `artifacts/e2e/`.

@@ -114,7 +114,7 @@ func openState(parent context.Context, dryRun bool) (_ *postgresStore, _ State, 
 			return nil, State{}, fmt.Errorf("encode initial state: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `CREATE TABLE public.marketwatch_state (
-			id boolean PRIMARY KEY DEFAULT true CHECK (id), state jsonb NOT NULL
+			id boolean PRIMARY KEY DEFAULT true CHECK (id), state jsonb NOT NULL, market_observation jsonb
 		)`); err != nil {
 			return nil, State{}, databaseError("create state table", err)
 		}
@@ -122,13 +122,39 @@ func openState(parent context.Context, dryRun bool) (_ *postgresStore, _ State, 
 			return nil, State{}, databaseError("initialize state", err)
 		}
 	} else if table != nil {
-		var data []byte
-		if err := tx.QueryRow(ctx, `SELECT state FROM public.marketwatch_state WHERE id = true`).Scan(&data); err != nil {
+		var hasObservation bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_attribute
+			WHERE attrelid = 'public.marketwatch_state'::regclass
+			AND attname = 'market_observation' AND NOT attisdropped)`).Scan(&hasObservation); err != nil {
+			return nil, State{}, databaseError("find market observation column", err)
+		}
+		if !hasObservation && !dryRun {
+			if _, err := tx.Exec(ctx, `ALTER TABLE public.marketwatch_state ADD COLUMN market_observation jsonb`); err != nil {
+				return nil, State{}, databaseError("add market observation column", err)
+			}
+			hasObservation = true
+		}
+		var data, observation []byte
+		if hasObservation {
+			err = tx.QueryRow(ctx, `SELECT state, market_observation FROM public.marketwatch_state WHERE id = true`).Scan(&data, &observation)
+		} else {
+			err = tx.QueryRow(ctx, `SELECT state FROM public.marketwatch_state WHERE id = true`).Scan(&data)
+		}
+		if err != nil {
 			return nil, State{}, databaseError("read state", err)
 		}
 		state, err = decodeState(data)
 		if err != nil {
 			return nil, State{}, err
+		}
+		if observation != nil {
+			var value marketObservation
+			if err := json.Unmarshal(observation, &value); err != nil || len(value.Quotes) == 0 ||
+				value.Hour.IsZero() || !value.Hour.Equal(value.Hour.Truncate(time.Hour)) ||
+				value.Count < 1 || value.Count > staleQuoteCount {
+				return nil, State{}, errors.New("invalid market observation; state left unchanged")
+			}
+			state.observation = &value
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -145,6 +171,13 @@ func (s *postgresStore) save(parent context.Context, state State) error {
 	if _, err := decodeState(data); err != nil {
 		return err
 	}
+	var observation []byte
+	if state.observation != nil {
+		observation, err = json.Marshal(state.observation)
+		if err != nil {
+			return fmt.Errorf("encode market observation: %w", err)
+		}
+	}
 	ctx, cancel := context.WithTimeout(parent, databaseTimeout)
 	defer cancel()
 	tx, err := s.conn.Begin(ctx)
@@ -152,7 +185,7 @@ func (s *postgresStore) save(parent context.Context, state State) error {
 		return databaseError("begin state save", err)
 	}
 	defer tx.Rollback(ctx)
-	tag, err := tx.Exec(ctx, `UPDATE public.marketwatch_state SET state = $1 WHERE id = true`, data)
+	tag, err := tx.Exec(ctx, `UPDATE public.marketwatch_state SET state = $1, market_observation = $2 WHERE id = true`, data, observation)
 	if err != nil {
 		return databaseError("save state", err)
 	}
