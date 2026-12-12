@@ -11,11 +11,11 @@ import (
 
 const frozenQuoteThreshold = 5
 
-// SQL NULL means there is no complete observation in the current series.
+// Incomplete checks retain only the hour to detect clock rollback.
 type quoteObservation struct {
 	Hour        time.Time                      `json:"hour"`
-	Consecutive int                            `json:"consecutive"`
-	Coins       map[string]map[string]*float64 `json:"coins"`
+	Consecutive int                            `json:"consecutive,omitempty"`
+	Coins       map[string]map[string]*float64 `json:"coins,omitempty"`
 }
 
 func observeQuotes(previous *quoteObservation, hour time.Time, coins map[string]map[string]*float64) *quoteObservation {
@@ -48,7 +48,13 @@ func decodeQuoteObservation(data []byte) (*quoteObservation, error) {
 		return nil, invalid
 	}
 	_, offset := o.Hour.Zone()
-	if o.Hour.IsZero() || offset != 0 || !o.Hour.Equal(o.Hour.Truncate(time.Hour)) || o.Consecutive < 1 || len(o.Coins) == 0 {
+	if o.Hour.IsZero() || offset != 0 || !o.Hour.Equal(o.Hour.Truncate(time.Hour)) {
+		return nil, invalid
+	}
+	if len(fields) == 1 {
+		return &o, nil
+	}
+	if o.Consecutive < 1 || len(o.Coins) == 0 {
 		return nil, invalid
 	}
 	for id, fields := range o.Coins {

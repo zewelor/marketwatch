@@ -3,6 +3,7 @@ package monitor
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -99,7 +100,7 @@ func (h *harness) checkObservation(conn *pgx.Conn, wantCount int) {
 	var hour string
 	var consecutive int
 	err := conn.QueryRow(context.Background(), `SELECT quote_observation->>'hour',
-		(quote_observation->>'consecutive')::int FROM public.marketwatch_state WHERE id = true`).Scan(&hour, &consecutive)
+		(quote_observation->>'consecutive')::bigint FROM public.marketwatch_state WHERE id = true`).Scan(&hour, &consecutive)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -131,6 +132,19 @@ func TestE2EQuoteSeriesContinuity(t *testing.T) {
 		runAfter(time.Hour, count)
 	}
 
+	h.now = h.now.Add(-time.Hour)
+	for _, change := range []string{"2", "invalid"} {
+		h.prices("90", "1", "", "60", "1", change)
+		if err := h.run(true); !strings.Contains(err.Error(), "precedes stored observation") {
+			t.Fatalf("expected clock rollback error, got %v", err)
+		}
+		if strings.Contains(h.logs.String(), "rule_evaluated") {
+			t.Fatal("evaluated rules during clock rollback")
+		}
+	}
+	h.now = h.now.Add(time.Hour)
+	h.checkObservation(conn, 6)
+
 	h.prices("90", "2", "", "60", "1", "2") // Only BTC's 24h change moves.
 	runAfter(time.Hour, 1)
 	h.prices("90", "2", "", "60", "1", "3") // Only ETH's 7d change moves.
@@ -159,6 +173,105 @@ func TestE2EQuoteSeriesContinuity(t *testing.T) {
 	h.run(true)
 	h.marketStatus = 200
 	runAfter(0, 1) // The failed fetch interrupted the series.
+}
+
+func TestE2EClockRollback(t *testing.T) {
+	const config = oneRule + "  - {coin: eth, above: 100}\n"
+	h := newHarness(t, config)
+	conn := connectPostgresTest(t, "marketwatch_test")
+	snapshot := func() string {
+		t.Helper()
+		var row string
+		if err := conn.QueryRow(context.Background(), "SELECT to_jsonb(s)::text FROM "+testStateTable+" s").Scan(&row); err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+	h.pushStatus = 503
+	h.run(true)
+	h.sent(1)
+	original := h.messages[0].Get("message")
+
+	checkRollback := func(sent int) {
+		t.Helper()
+		before := snapshot()
+		h.config(oneRule) // An early save would remove the ETH rule.
+		h.now = h.now.Add(-time.Hour)
+		if err := h.run(true); !strings.Contains(err.Error(), "precedes stored observation") {
+			t.Fatalf("expected clock rollback error, got %v", err)
+		}
+		h.sent(sent)
+		if snapshot() != before {
+			t.Fatal("clock rollback changed stored state")
+		}
+		if strings.Contains(h.logs.String(), "rule_removed") {
+			t.Fatal("clock rollback reported a rule removal")
+		}
+		h.now = h.now.Add(time.Hour)
+		h.config(config)
+	}
+	checkRollback(1)
+
+	h.now = h.now.Add(time.Hour)
+	h.marketStatus = 503
+	h.run(true) // The failed fetch breaks the series but records the check hour.
+	h.sent(2)
+	h.marketStatus, h.pushStatus = 200, 200
+	checkRollback(2)
+	h.run(false)
+	h.sent(3)
+	if h.messages[2].Get("message") != original {
+		t.Fatal("clock rollback replaced the queued alert")
+	}
+	h.checkObservation(conn, 1)
+}
+
+func TestE2EQuoteCounterOverflow(t *testing.T) {
+	h := newHarness(t, oneRule)
+	h.prices("100", "1", "", "50", "", "")
+	h.run(false)
+	conn := connectPostgresTest(t, "marketwatch_test")
+	_, err := conn.Exec(context.Background(), `UPDATE public.marketwatch_state
+		SET quote_observation = jsonb_set(quote_observation, '{consecutive}', to_jsonb($1::bigint))`, math.MaxInt-1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.now = h.now.Add(time.Hour)
+	h.run(true)
+	h.checkObservation(conn, math.MaxInt)
+
+	h.now = h.now.Add(time.Hour)
+	if err := h.run(true); !strings.Contains(err.Error(), "quote observation counter overflow") {
+		t.Fatalf("expected overflow error, got %v", err)
+	}
+	h.now = h.now.Add(-time.Hour)
+	h.checkObservation(conn, math.MaxInt)
+}
+
+func TestE2EQuoteObservationPermissions(t *testing.T) {
+	h := newHarness(t, oneRule)
+	h.prices("100", "1", "", "50", "", "")
+	h.run(false)
+	conn := connectPostgresTest(t, "marketwatch_test")
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := conn.Exec(context.Background(), sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("CREATE ROLE preview")
+	t.Cleanup(func() { exec("DROP OWNED BY preview; DROP ROLE preview") })
+	exec("GRANT SELECT (id, state) ON public.marketwatch_state TO preview")
+	t.Setenv("PGOPTIONS", "-c role=preview")
+	h.options.DryRun = true
+	h.now = h.now.Add(-time.Hour)
+	if err := h.run(true); !strings.Contains(err.Error(), "SQLSTATE 42501") {
+		t.Fatalf("expected insufficient privileges, got %v", err)
+	}
+	exec("GRANT SELECT (quote_observation) ON public.marketwatch_state TO preview")
+	if err := h.run(true); !strings.Contains(err.Error(), "precedes stored observation") {
+		t.Fatalf("expected clock rollback error, got %v", err)
+	}
 }
 
 func TestE2EQuoteObservationMigration(t *testing.T) {
@@ -207,6 +320,7 @@ func TestE2EQuoteObservationMigration(t *testing.T) {
 	h.options.DryRun = false
 	for _, invalid := range []string{
 		`null`,
+		`{"hour":"2026-10-07T12:00:00Z","coins":null}`,
 		`{"Hour":"2026-10-07T12:00:00Z","consecutive":1,"coins":{"90":{"price_usd":100,"24h":5}}}`,
 		`{"hour":"2026-10-07T12:00:00Z","consecutive":1,"coins":{"090":{"price_usd":100,"24h":5}}}`,
 	} {

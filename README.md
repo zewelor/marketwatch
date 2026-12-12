@@ -2,7 +2,7 @@
 
 Marketwatch checks CoinLore cryptocurrency prices in USD and sends Pushover
 alerts. Each run checks once and exits. PostgreSQL remembers active alerts,
-pending deliveries, and the latest complete market observation between runs.
+pending deliveries, the last check hour, and any current series of identical quotes.
 
 ## Run
 
@@ -31,6 +31,7 @@ local database without TLS.
 To send alerts, pass `--env PUSHOVER_APP_TOKEN --env PUSHOVER_USER_KEY` to Docker
 and remove `--dry-run`. Dry-run reads state and previews the check without
 migrating the table, writing state, sending alerts, or pinging Healthchecks.
+If `quote_observation` exists, dry-run requires permission to read it.
 Pass secrets through your environment. Optionally pass
 `--env HEALTHCHECKS_PING_URL` to monitor scheduled runs.
 
@@ -44,7 +45,13 @@ monitored coins and the percentage changes used by their rules. Repeating a
 check within the same hour does not advance the count. A change in the values
 or monitored set, a missing hour, or incomplete data breaks the series.
 Incomplete data still lets rules with valid inputs run and reports the failed
-rules.
+rules. After an incomplete or failed fetch, Marketwatch stores only the UTC
+hour of the check in `quote_observation`.
+
+If the current UTC hour precedes the last stored check hour, the check
+fails without evaluating rules, sending alerts, or changing stored state.
+Pending deliveries wait until the clock catches up.
+If the consecutive count overflows, the check fails and leaves stored state unchanged.
 
 Starting with the fifth identical observation, Marketwatch logs
 `market_quotes_suspected_frozen`, exits with an error, and sends `/fail` if
@@ -95,7 +102,8 @@ When installing golangci-lint manually, put the exact release from
 fixture. Invocations by the same user on the same host wait for the fixture lock,
 including across checkouts. Test logs and state snapshots are in `artifacts/e2e/`.
 Freeze scenarios use a controlled clock and local HTTP servers to verify the
-hourly threshold, gaps, retry and expiry, recovery, Healthchecks `/fail`,
-schema migration, and dry-run behavior. A test source with different coin
-identifiers verifies that active rules and pending deliveries survive a
-source change.
+hourly threshold, clock rollback even after a failed fetch, gaps, retry and
+expiry, recovery, counter overflow, Healthchecks `/fail`, schema migration,
+and dry-run behavior with restricted column access.
+A test source with different coin identifiers verifies that active rules and
+pending deliveries survive a source change.

@@ -122,10 +122,12 @@ func openState(parent context.Context, dryRun bool) (_ *postgresStore, _ State, 
 			return nil, State{}, databaseError("initialize state", err)
 		}
 	} else if table != nil {
+		// information_schema hides columns the preview role cannot read.
 		var hasObservation bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (
-			SELECT FROM information_schema.columns
-			WHERE table_schema = 'public' AND table_name = 'marketwatch_state' AND column_name = 'quote_observation'
+			SELECT FROM pg_catalog.pg_attribute
+			WHERE attrelid = 'public.marketwatch_state'::regclass
+			  AND attname = 'quote_observation' AND NOT attisdropped
 		)`).Scan(&hasObservation); err != nil {
 			return nil, State{}, databaseError("find quote observation column", err)
 		}
