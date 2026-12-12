@@ -221,6 +221,19 @@ func loadConfig(path string) ([]Rule, error) {
 	}
 	return rules, nil
 }
+
+func coinIDs(rules []Rule) []string {
+	var ids []string
+	seen := make(map[string]bool)
+	for _, rule := range rules {
+		if !seen[rule.Coin] {
+			seen[rule.Coin] = true
+			ids = append(ids, rule.Coin)
+		}
+	}
+	return ids
+}
+
 func (r Rule) spec() conditionSpec {
 	spec, ok := conditionSpecs[r.Condition]
 	if !ok {
@@ -230,6 +243,8 @@ func (r Rule) spec() conditionSpec {
 }
 func (r Rule) fingerprint() string {
 	// This explicit contract excludes order, YAML spelling and comments.
+	// "CoinLore" is the original v2 namespace. Changing it with the live
+	// source would discard active alerts and pending deliveries.
 	data, _ := json.Marshal([]string{"CoinLore", "USD", r.Coin, string(r.Condition), strconv.FormatFloat(r.Threshold, 'g', -1, 64), string(r.Window), strconv.FormatFloat(r.spec().margin, 'g', -1, 64)})
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])

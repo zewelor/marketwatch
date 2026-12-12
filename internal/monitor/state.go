@@ -23,6 +23,8 @@ type RuleState struct {
 type State struct {
 	Version int                   `json:"version"`
 	Rules   map[string]*RuleState `json:"rules"`
+
+	quoteObservation *quoteObservation // Stored separately from the version-2 document.
 }
 
 func emptyState() State {

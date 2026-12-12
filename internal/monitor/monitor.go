@@ -19,17 +19,28 @@ type Options struct {
 	Token, User         string
 	HealthchecksPingURL string
 }
+
+// Sources translate their API identifiers to the stable catalog IDs used by rules.
+type quoteSource struct {
+	name, url string
+	fetch     func(context.Context, *http.Client, []string) (map[string]quote, error)
+}
+
 type Runner struct {
-	Client           *http.Client
-	Now              func() time.Time
-	Logger           *slog.Logger
-	coinURL, pushURL string
+	Client  *http.Client
+	Now     func() time.Time
+	Logger  *slog.Logger
+	source  quoteSource
+	pushURL string
 }
 
 func New(logger *slog.Logger) *Runner {
 	return &Runner{
-		Client: &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		Now:    time.Now, Logger: logger, coinURL: "https://api.coinlore.net/api/ticker/", pushURL: "https://api.pushover.net/1/messages.json",
+		Client:  &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		Now:     time.Now,
+		Logger:  logger,
+		source:  coinLoreSource(coinLoreTickerURL),
+		pushURL: "https://api.pushover.net/1/messages.json",
 	}
 }
 func (r *Runner) Run(ctx context.Context, opts Options) (result error) {
@@ -63,7 +74,7 @@ func (r *Runner) Run(ctx context.Context, opts Options) (result error) {
 		return err
 	}
 	defer store.close()
-	r.Logger.Info("check_started", "source", coinLore.Name, "source_url", coinLore.URL, "currency", "USD", "rules", len(rules), "dry_run", opts.DryRun)
+	r.Logger.Info("check_started", "source", r.source.name, "source_url", r.source.url, "currency", "USD", "rules", len(rules), "dry_run", opts.DryRun)
 	present := map[string]bool{}
 	for _, rule := range rules {
 		present[rule.ID] = true
@@ -81,6 +92,15 @@ func (r *Runner) Run(ctx context.Context, opts Options) (result error) {
 		}
 		rekeyed[key] = old
 	}
+
+	beforeFetch := r.Now()
+	quotes, fetchErr := r.source.fetch(ctx, r.Client, coinIDs(rules))
+	fetchedAt := r.Now().UTC()
+	hour := fetchedAt.Truncate(time.Hour)
+	if previous := state.quoteObservation; previous != nil && hour.Before(previous.Hour) {
+		return fmt.Errorf("quote hour %s precedes stored observation %s; state left unchanged", hour, previous.Hour)
+	}
+
 	for id, old := range state.Rules {
 		if present[old.Fingerprint] && id != old.Fingerprint {
 			r.Logger.Info("rule_id_migrated", "previous_rule_id", id, "rule_id", old.Fingerprint, "dry_run", opts.DryRun)
@@ -105,27 +125,32 @@ func (r *Runner) Run(ctx context.Context, opts Options) (result error) {
 	var failures []error
 	for _, rule := range rules {
 		rs := state.Rules[rule.ID]
-		if rs.Pending != nil && r.Now().Sub(rs.Pending.ObservedAt) >= pendingLifetime {
+		if rs.Pending != nil && beforeFetch.Sub(rs.Pending.ObservedAt) >= pendingLifetime {
 			r.Logger.Warn("pending_expired", "rule_id", rule.ID, "observed_at", rs.Pending.ObservedAt)
 			rs.Pending = nil
 			expired++
 			failures = append(failures, fmt.Errorf("rule %q: pending expired without delivery", rule.ID))
 		}
 	}
-	quotes, fetchErr := r.fetch(ctx, rules)
 	if fetchErr != nil {
 		r.Logger.Error("market_unavailable", "reason", fetchErr.Error())
 		failures = append(failures, fetchErr)
 	}
+	type ruleInput struct {
+		rule         Rule
+		price, value float64
+	}
+	inputs := make([]ruleInput, 0, len(rules))
+	coins := map[string]map[string]*float64{}
 	for _, rule := range rules {
 		if fetchErr != nil {
-			continue
+			break
 		}
 		q, ok := quotes[rule.Coin]
 		var dataErr error
 		value := q.price
 		if !ok {
-			dataErr = errors.New("missing CoinLore ID")
+			dataErr = fmt.Errorf("missing %s ID", r.source.name)
 		} else if q.priceErr != nil {
 			dataErr = q.priceErr
 		} else if quoteForWindow, hasWindow := windowQuotes[rule.Window]; hasWindow {
@@ -136,6 +161,29 @@ func (r *Runner) Run(ctx context.Context, opts Options) (result error) {
 			failures = append(failures, fmt.Errorf("rule %q: %w", rule.ID, dataErr))
 			continue
 		}
+		inputs = append(inputs, ruleInput{rule, q.price, value})
+		if coins[rule.Coin] == nil {
+			coins[rule.Coin] = map[string]*float64{"price_usd": &q.price}
+		}
+		if rule.Window != WindowNone {
+			coins[rule.Coin][string(rule.Window)] = &value
+		}
+	}
+	if len(inputs) == len(rules) {
+		state.quoteObservation = observeQuotes(state.quoteObservation, hour, coins)
+		if state.quoteObservation.Consecutive < 1 {
+			return errors.New("quote observation counter overflow; state left unchanged")
+		}
+		if state.quoteObservation.Consecutive >= frozenQuoteThreshold {
+			inputs = nil
+			r.Logger.Warn("market_quotes_suspected_frozen", "hour", hour, "consecutive", state.quoteObservation.Consecutive, "coins", len(coins), "dry_run", opts.DryRun)
+			failures = append(failures, fmt.Errorf("suspected frozen %s quotes", r.source.name))
+		}
+	} else {
+		state.quoteObservation = &quoteObservation{Hour: hour}
+	}
+	for _, input := range inputs {
+		rule, value := input.rule, input.value
 		evaluated++
 		rs := state.Rules[rule.ID]
 		decision := "unchanged"
@@ -150,10 +198,10 @@ func (r *Runner) Run(ctx context.Context, opts Options) (result error) {
 			if rs.Pending != nil {
 				r.Logger.Warn("pending_replaced", "rule_id", rule.ID, "lost_observed_at", rs.Pending.ObservedAt)
 			}
-			rs.Pending = render(rule, q.price, value, q.fetchedAt)
+			rs.Pending = render(rule, input.price, value, fetchedAt)
 			created++
 		}
-		r.Logger.Info("rule_evaluated", "source", coinLore.Name, "rule_id", rule.ID, "coin", rule.Coin, "currency", "USD", "condition", rule.Condition, "threshold", rule.Threshold, "price", q.price, "window", rule.Window, "value", value, "fetched_at", q.fetchedAt, "decision", decision, "active", rs.Active, "pending", rs.Pending != nil, "dry_run", opts.DryRun)
+		r.Logger.Info("rule_evaluated", "source", r.source.name, "rule_id", rule.ID, "coin", rule.Coin, "currency", "USD", "condition", rule.Condition, "threshold", rule.Threshold, "price", input.price, "window", rule.Window, "value", value, "fetched_at", fetchedAt, "decision", decision, "active", rs.Active, "pending", rs.Pending != nil, "dry_run", opts.DryRun)
 	}
 	if opts.DryRun {
 		for _, rule := range rules {

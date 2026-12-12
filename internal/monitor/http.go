@@ -11,23 +11,26 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 
 	"marketwatch/internal/catalog"
 )
 
 const maxResponse = 4 << 20
 
-var coinLore = struct {
-	Name, URL string
-}{
-	Name: "CoinLore", URL: "https://www.coinlore.com",
+const coinLoreTickerURL = "https://api.coinlore.net/api/ticker/"
+
+func coinLoreSource(endpoint string) quoteSource {
+	return quoteSource{
+		name: "CoinLore", url: "https://www.coinlore.com",
+		fetch: func(ctx context.Context, client *http.Client, ids []string) (map[string]quote, error) {
+			return fetchCoinLore(ctx, client, endpoint, ids)
+		},
+	}
 }
 
 type quote struct {
 	price, day, week          float64
 	priceErr, dayErr, weekErr error
-	fetchedAt                 time.Time
 }
 
 func readBody(resp *http.Response) ([]byte, error) {
@@ -52,20 +55,12 @@ func number(raw json.RawMessage, positive bool) (float64, error) {
 	}
 	return n, nil
 }
-func (r *Runner) fetch(ctx context.Context, rules []Rule) (map[string]quote, error) {
-	ids := []string{}
-	wanted := map[string]bool{}
-	for _, rule := range rules {
-		if !wanted[rule.Coin] {
-			wanted[rule.Coin] = true
-			ids = append(ids, rule.Coin)
-		}
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.coinURL+"?id="+strings.Join(ids, ","), nil)
+func fetchCoinLore(ctx context.Context, client *http.Client, endpoint string, ids []string) (map[string]quote, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?id="+strings.Join(ids, ","), nil)
 	if err != nil {
 		return nil, errors.New("create CoinLore request failed")
 	}
-	resp, err := r.Client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, errors.New("CoinLore request failed or cancelled")
 	}
@@ -73,7 +68,6 @@ func (r *Runner) fetch(ctx context.Context, rules []Rule) (map[string]quote, err
 	if err != nil {
 		return nil, err
 	}
-	fetched := r.Now().UTC()
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("CoinLore HTTP %d", resp.StatusCode)
 	}
@@ -82,7 +76,10 @@ func (r *Runner) fetch(ctx context.Context, rules []Rule) (map[string]quote, err
 		return nil, errors.New("invalid CoinLore JSON")
 	}
 	quotes := map[string]quote{}
-	seen := map[string]bool{}
+	wanted := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
 	for _, row := range rows {
 		var id string
 		if err := json.Unmarshal(row["id"], &id); err != nil {
@@ -92,12 +89,11 @@ func (r *Runner) fetch(ctx context.Context, rules []Rule) (map[string]quote, err
 		if err != nil || !wanted[id] {
 			continue
 		}
-		if seen[id] {
+		if _, duplicate := quotes[id]; duplicate {
 			quotes[id] = quote{priceErr: errors.New("duplicate CoinLore ID")}
 			continue
 		}
-		seen[id] = true
-		q := quote{fetchedAt: fetched}
+		var q quote
 		q.price, q.priceErr = number(row["price_usd"], true)
 		q.day, q.dayErr = number(row["percent_change_24h"], false)
 		q.week, q.weekErr = number(row["percent_change_7d"], false)
