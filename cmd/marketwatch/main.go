@@ -29,7 +29,7 @@ func run(args []string, logger *slog.Logger) error {
 	defer stop()
 	app := &cli.Command{
 		Name:  "marketwatch",
-		Usage: "Check CoinLore rules and notify through Pushover",
+		Usage: "Check market rules and notify through Pushover",
 		Action: func(context.Context, *cli.Command) error {
 			return errors.New("usage: marketwatch check [options]")
 		},
@@ -54,6 +54,8 @@ func run(args []string, logger *slog.Logger) error {
 					ConfigPath: config, DryRun: cmd.Bool("dry-run"),
 					Token: os.Getenv("PUSHOVER_APP_TOKEN"), User: os.Getenv("PUSHOVER_USER_KEY"),
 					HealthchecksPingURL: os.Getenv("HEALTHCHECKS_PING_URL"),
+					MarketProvider:      os.Getenv("MARKETWATCH_PROVIDER"),
+					CoinGeckoDemoAPIKey: os.Getenv("COINGECKO_DEMO_API_KEY"),
 				})
 			},
 		}},

@@ -14,22 +14,24 @@ import (
 const pendingLifetime = 3 * time.Hour
 
 type Options struct {
-	ConfigPath          string
-	DryRun              bool
-	Token, User         string
-	HealthchecksPingURL string
+	ConfigPath                          string
+	DryRun                              bool
+	Token, User                         string
+	HealthchecksPingURL                 string
+	MarketProvider, CoinGeckoDemoAPIKey string
 }
 type Runner struct {
-	Client           *http.Client
-	Now              func() time.Time
-	Logger           *slog.Logger
-	coinURL, pushURL string
+	Client                         *http.Client
+	Now                            func() time.Time
+	Logger                         *slog.Logger
+	coinURL, coinGeckoURL, pushURL string
 }
 
 func New(logger *slog.Logger) *Runner {
 	return &Runner{
 		Client: &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		Now:    time.Now, Logger: logger, coinURL: "https://api.coinlore.net/api/ticker/", pushURL: "https://api.pushover.net/1/messages.json",
+		Now:    time.Now, Logger: logger, coinURL: "https://api.coinlore.net/api/ticker/",
+		coinGeckoURL: "https://api.coingecko.com/api/v3/coins/markets", pushURL: "https://api.pushover.net/1/messages.json",
 	}
 }
 func (r *Runner) Run(ctx context.Context, opts Options) (result error) {
@@ -58,12 +60,30 @@ func (r *Runner) Run(ctx context.Context, opts Options) (result error) {
 	if !opts.DryRun && (strings.TrimSpace(opts.Token) == "" || strings.TrimSpace(opts.User) == "") {
 		return errors.New("PUSHOVER_APP_TOKEN and PUSHOVER_USER_KEY are required")
 	}
+	source, sourceURL := coinLore.Name, coinLore.URL
+	fetch := r.fetch
+	var maxAge time.Duration
+	switch opts.MarketProvider {
+	case "", "coinlore":
+	case "coingecko":
+		key := strings.TrimSpace(opts.CoinGeckoDemoAPIKey)
+		if key == "" {
+			return errors.New("COINGECKO_DEMO_API_KEY is required for CoinGecko")
+		}
+		source, sourceURL = coinGecko.Name, coinGecko.URL
+		maxAge = coinGeckoMaxAge
+		fetch = func(ctx context.Context, rules []Rule) (map[string]quote, error) {
+			return r.fetchCoinGecko(ctx, rules, key)
+		}
+	default:
+		return errors.New("MARKETWATCH_PROVIDER must be coinlore or coingecko")
+	}
 	store, state, err := openState(ctx, opts.DryRun)
 	if err != nil {
 		return err
 	}
 	defer store.close()
-	r.Logger.Info("check_started", "source", coinLore.Name, "source_url", coinLore.URL, "currency", "USD", "rules", len(rules), "dry_run", opts.DryRun)
+	r.Logger.Info("check_started", "source", source, "source_url", sourceURL, "currency", "USD", "rules", len(rules), "dry_run", opts.DryRun)
 	present := map[string]bool{}
 	for _, rule := range rules {
 		present[rule.ID] = true
@@ -112,7 +132,7 @@ func (r *Runner) Run(ctx context.Context, opts Options) (result error) {
 			failures = append(failures, fmt.Errorf("rule %q: pending expired without delivery", rule.ID))
 		}
 	}
-	quotes, fetchErr := r.fetch(ctx, rules)
+	quotes, fetchErr := fetch(ctx, rules)
 	if fetchErr != nil {
 		r.Logger.Error("market_unavailable", "reason", fetchErr.Error())
 		failures = append(failures, fetchErr)
@@ -125,14 +145,17 @@ func (r *Runner) Run(ctx context.Context, opts Options) (result error) {
 		var dataErr error
 		value := q.price
 		if !ok {
-			dataErr = errors.New("missing CoinLore ID")
+			dataErr = fmt.Errorf("missing %s ID", source)
 		} else if q.priceErr != nil {
 			dataErr = q.priceErr
-		} else if quoteForWindow, hasWindow := windowQuotes[rule.Window]; hasWindow {
-			value, dataErr = quoteForWindow(q)
+		} else {
+			dataErr = quoteFreshness(q, maxAge)
+			if quoteForWindow, hasWindow := windowQuotes[rule.Window]; dataErr == nil && hasWindow {
+				value, dataErr = quoteForWindow(q)
+			}
 		}
 		if dataErr != nil {
-			r.Logger.Error("rule_skipped", "rule_id", rule.ID, "coin", rule.Coin, "reason", dataErr.Error())
+			r.Logger.Error("rule_skipped", "source", source, "rule_id", rule.ID, "coin", rule.Coin, "reason", dataErr.Error())
 			failures = append(failures, fmt.Errorf("rule %q: %w", rule.ID, dataErr))
 			continue
 		}
@@ -153,7 +176,7 @@ func (r *Runner) Run(ctx context.Context, opts Options) (result error) {
 			rs.Pending = render(rule, q.price, value, q.fetchedAt)
 			created++
 		}
-		r.Logger.Info("rule_evaluated", "source", coinLore.Name, "rule_id", rule.ID, "coin", rule.Coin, "currency", "USD", "condition", rule.Condition, "threshold", rule.Threshold, "price", q.price, "window", rule.Window, "value", value, "fetched_at", q.fetchedAt, "decision", decision, "active", rs.Active, "pending", rs.Pending != nil, "dry_run", opts.DryRun)
+		r.Logger.Info("rule_evaluated", "source", source, "rule_id", rule.ID, "coin", rule.Coin, "currency", "USD", "condition", rule.Condition, "threshold", rule.Threshold, "price", q.price, "window", rule.Window, "value", value, "fetched_at", q.fetchedAt, "decision", decision, "active", rs.Active, "pending", rs.Pending != nil, "dry_run", opts.DryRun)
 	}
 	if opts.DryRun {
 		for _, rule := range rules {
@@ -203,6 +226,22 @@ func (r *Runner) Run(ctx context.Context, opts Options) (result error) {
 		}
 	}
 	return errors.Join(failures...)
+}
+
+func quoteFreshness(q quote, maxAge time.Duration) error {
+	if maxAge == 0 {
+		return nil // provider has no documented source timestamp
+	}
+	switch age := q.fetchedAt.Sub(q.sourceUpdatedAt); {
+	case q.sourceUpdatedAt.IsZero():
+		return errors.New("missing or invalid market source timestamp")
+	case age < -time.Minute:
+		return errors.New("market source timestamp is in the future")
+	case age > maxAge:
+		return fmt.Errorf("stale market source timestamp (age %s, limit %s)", age.Round(time.Second), maxAge)
+	default:
+		return nil
+	}
 }
 
 func render(rule Rule, price, value float64, fetchedAt time.Time) *Pending {
