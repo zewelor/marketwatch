@@ -1,7 +1,9 @@
 package monitor
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -43,7 +45,7 @@ func TestE2EAutomaticRuleFingerprints(t *testing.T) {
 	previous := h.runner
 	h.runner = New(previous.Logger)
 	h.runner.Now = previous.Now
-	h.runner.coinURL, h.runner.pushURL = previous.coinURL, previous.pushURL
+	h.runner.source, h.runner.pushURL = previous.source, previous.pushURL
 	h.config(`rules:
   - {coin: "00090", threshold: 3.0, window: 24h}
   - {coin: BTC, below: 80000.0}
@@ -149,5 +151,47 @@ func TestE2EAmbiguousLegacyFingerprints(t *testing.T) {
 				t.Fatal("ambiguous legacy state used HTTP, was overwritten, or was not reported explicitly")
 			}
 		})
+	}
+}
+
+func TestE2EQuoteSourceChange(t *testing.T) {
+	h := newHarness(t, "rules:\n  - {coin: btc, above: 86000}\n")
+	h.prices("86000", "0", "0", "50", "0", "0")
+	h.pushStatus = 503
+	h.run(true)
+	h.sent(1)
+	pending := h.state().Rules[btcAbove86000].Pending
+	if pending == nil {
+		t.Fatal("expected a pending BTC alert")
+	}
+
+	// This source calls BTC "bitcoin" but returns quotes keyed by catalog ID.
+	h.market = `{"bitcoin":90000}`
+	h.runner.source = quoteSource{
+		name: "Fixture",
+		fetch: func(_ context.Context, _ *http.Client, ids []string) (map[string]quote, error) {
+			if len(ids) != 1 || ids[0] != "90" {
+				t.Fatalf("unexpected catalog IDs: %v", ids)
+			}
+			var prices map[string]float64
+			if err := json.Unmarshal([]byte(h.market), &prices); err != nil {
+				return nil, err
+			}
+			return map[string]quote{ids[0]: {price: prices["bitcoin"]}}, nil
+		},
+	}
+	h.pushStatus = 200
+	h.now = h.now.Add(time.Hour)
+	h.run(false)
+	h.sent(2)
+	rule := h.state().Rules[btcAbove86000]
+	if rule == nil || !rule.Active || rule.Pending != nil || h.messages[1].Get("message") != pending.Message {
+		t.Fatal("source change lost the active rule or replaced its pending delivery")
+	}
+	h.market = `{"bitcoin":80000}`
+	h.run(false)
+	h.sent(2)
+	if h.state().Rules[btcAbove86000].Active || h.gets != 1 || !strings.Contains(h.logs.String(), `"source":"Fixture"`) {
+		t.Fatal("runner did not switch quote sources")
 	}
 }

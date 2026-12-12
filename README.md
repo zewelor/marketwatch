@@ -96,4 +96,6 @@ fixture. Invocations by the same user on the same host wait for the fixture lock
 including across checkouts. Test logs and state snapshots are in `artifacts/e2e/`.
 Freeze scenarios use a controlled clock and local HTTP servers to verify the
 hourly threshold, gaps, retry and expiry, recovery, Healthchecks `/fail`,
-schema migration, and dry-run behavior.
+schema migration, and dry-run behavior. A test source with different coin
+identifiers verifies that active rules and pending deliveries survive a
+source change.

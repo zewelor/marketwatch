@@ -85,7 +85,7 @@ func newHarness(t *testing.T, config string) *harness {
 	t.Cleanup(market.Close)
 	t.Cleanup(push.Close)
 	h.runner = New(slog.New(slog.NewJSONHandler(&h.logs, nil)))
-	h.runner.coinURL = market.URL
+	h.runner.source = coinLoreSource(market.URL)
 	h.runner.pushURL = push.URL
 	h.runner.Now = func() time.Time { return h.now }
 	h.prices("100", "5", "-10", "50", "-5", "10")
@@ -743,10 +743,10 @@ func TestE2ECombinedFailureAndRestart(t *testing.T) {
 	h.sent(10)
 	// Restart runner, retaining only the durable state.
 	logger := h.runner.Logger
-	coinURL, pushURL := h.runner.coinURL, h.runner.pushURL
+	source, pushURL := h.runner.source, h.runner.pushURL
 	h.runner = New(logger)
 	h.runner.Now = func() time.Time { return h.now }
-	h.runner.coinURL, h.runner.pushURL = coinURL, pushURL
+	h.runner.source, h.runner.pushURL = source, pushURL
 	h.pushStatus = 200
 	h.now = h.now.Add(30 * time.Minute)
 	h.run(false)
@@ -768,7 +768,7 @@ func TestE2EHTTPTimeout(t *testing.T) {
 	}))
 	defer stalled.Close()
 	h.runner.Client.Timeout = 30 * time.Millisecond
-	h.runner.coinURL = stalled.URL
+	h.runner.source = coinLoreSource(stalled.URL)
 	h.pushStatus = 200
 	h.run(true)
 	h.sent(2)
