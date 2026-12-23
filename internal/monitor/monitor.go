@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -68,6 +69,14 @@ func (r *Runner) Run(ctx context.Context, opts Options) (result error) {
 	}
 	if !opts.DryRun && (strings.TrimSpace(opts.Token) == "" || strings.TrimSpace(opts.User) == "") {
 		return errors.New("PUSHOVER_APP_TOKEN and PUSHOVER_USER_KEY are required")
+	}
+	ttl := "86400"
+	if raw, ok := os.LookupEnv("PUSHOVER_TTL_SECONDS"); ok {
+		seconds, err := strconv.ParseUint(raw, 10, 64)
+		if err != nil || seconds == 0 {
+			return errors.New("PUSHOVER_TTL_SECONDS must be a positive integer")
+		}
+		ttl = strconv.FormatUint(seconds, 10)
 	}
 	store, state, err := openState(ctx, opts.DryRun)
 	if err != nil {
@@ -233,7 +242,7 @@ func (r *Runner) Run(ctx context.Context, opts Options) (result error) {
 			}
 			continue
 		}
-		stop, err := r.send(ctx, rs.Pending, opts)
+		stop, err := r.send(ctx, rs.Pending, opts, ttl)
 		if err != nil {
 			r.Logger.Error("send_failed", "rule_id", rule.ID, "reason", err.Error(), "remaining_sends_stopped", stop)
 			failures = append(failures, fmt.Errorf("rule %q: %w", rule.ID, err))

@@ -35,6 +35,14 @@ If `quote_observation` exists, dry-run requires permission to read it.
 Pass secrets through your environment. Optionally pass
 `--env HEALTHCHECKS_PING_URL` to monitor scheduled runs.
 
+Pushover alerts use normal priority (`0`) and expire after 86400 seconds
+(24 hours) by default. To change the form field `ttl`, pass
+`--env PUSHOVER_TTL_SECONDS=3600` for one hour, for example. Set it to a
+positive decimal integer in seconds. Empty, malformed, zero, or negative
+values fail the check before delivery, including validation during dry-run.
+The setting applies to each send, including retries, and leaves Marketwatch's
+pending alert lifetime unchanged.
+
 Schedule `marketwatch check` without overlapping runs. Collect its JSON logs
 and treat a nonzero exit as a failed check. Back up `public.marketwatch_state`
 to preserve alert state across recovery.
@@ -101,6 +109,8 @@ When installing golangci-lint manually, put the exact release from
 `just test` runs the Go suite with the race detector and a disposable PostgreSQL
 fixture. Invocations by the same user on the same host wait for the fixture lock,
 including across checkouts. Test logs and state snapshots are in `artifacts/e2e/`.
+The local Pushover fixture checks the posted default TTL and an override on
+retry, verifies normal priority, and checks that invalid values block delivery.
 Freeze scenarios use a controlled clock and local HTTP servers to verify the
 hourly threshold, clock rollback even after a failed fetch, gaps, retry and
 expiry, recovery, counter overflow, Healthchecks `/fail`, schema migration,

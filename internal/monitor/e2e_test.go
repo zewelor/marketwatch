@@ -222,6 +222,37 @@ func TestE2EEpisodes(t *testing.T) {
 	h.sent(8)
 }
 
+func TestE2EPushoverTTL(t *testing.T) {
+	const key = "PUSHOVER_TTL_SECONDS"
+	t.Setenv(key, "")
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, oneRule)
+	h.pushStatus = 503
+	h.run(true)
+	h.sent(1)
+	if got := h.messages[0].Get("ttl"); got != "86400" {
+		t.Fatalf("default ttl=%q, want 86400", got)
+	}
+
+	for _, value := range []string{"", "1h", "1.5", "0", "-1", "18446744073709551616"} {
+		t.Setenv(key, value)
+		err := h.run(true)
+		if !strings.Contains(err.Error(), "PUSHOVER_TTL_SECONDS must be a positive integer") {
+			t.Fatalf("override %q: %v", value, err)
+		}
+		h.sent(1)
+	}
+	t.Setenv(key, "3600")
+	h.pushStatus = 200
+	h.run(false)
+	h.sent(2)
+	if got := h.messages[1].Get("ttl"); got != "3600" {
+		t.Fatalf("retry ttl=%q, want 3600", got)
+	}
+}
+
 func TestE2EPendingSequences(t *testing.T) {
 	h := newHarness(t, oneRule)
 	h.pushStatus = 503
@@ -541,7 +572,7 @@ func TestCLIEnvironment(t *testing.T) {
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
 		switch key {
-		case "MARKETWATCH_CONFIG", "MARKETWATCH_STATE", "MARKETWATCH_DRY_RUN", "HEALTHCHECKS_PING_URL", "PUSHOVER_APP_TOKEN", "PUSHOVER_USER_KEY", "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_SSLMODE":
+		case "MARKETWATCH_CONFIG", "MARKETWATCH_STATE", "MARKETWATCH_DRY_RUN", "HEALTHCHECKS_PING_URL", "PUSHOVER_APP_TOKEN", "PUSHOVER_USER_KEY", "PUSHOVER_TTL_SECONDS", "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD", "DB_SSLMODE":
 			continue
 		}
 		base = append(base, entry)

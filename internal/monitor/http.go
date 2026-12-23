@@ -102,8 +102,8 @@ func fetchCoinLore(ctx context.Context, client *http.Client, endpoint string, id
 	return quotes, nil
 }
 
-func (r *Runner) send(ctx context.Context, p *Pending, opts Options) (stop bool, err error) {
-	form := url.Values{"token": {opts.Token}, "user": {opts.User}, "priority": {"0"}, "title": {"Marketwatch"}, "message": {p.Message}}
+func (r *Runner) send(ctx context.Context, p *Pending, opts Options, ttl string) (stop bool, err error) {
+	form := url.Values{"token": {opts.Token}, "user": {opts.User}, "priority": {"0"}, "ttl": {ttl}, "title": {"Marketwatch"}, "message": {p.Message}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.pushURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return false, errors.New("create Pushover request failed")
