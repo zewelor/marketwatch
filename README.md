@@ -8,12 +8,7 @@ pending deliveries, the last check hour, and any current series of identical quo
 
 1. Copy [config/example.yaml](config/example.yaml) to `config.yaml` and set your
    thresholds.
-2. Set `DB_HOST`, `DB_NAME`, `DB_USER` and `DB_PASSWORD` for a direct read/write
-   connection to PostgreSQL 18+. The role needs to create the state table in
-   `public` on the first real run and read and write its row afterwards. On
-   upgrade from a version without freeze detection, the first real run also
-   needs permission to add the nullable `quote_observation` column. The alert
-   state stays in its existing format so an older version can still use it.
+2. Set the database variables below for a container-accessible PostgreSQL 18+ instance.
 3. Preview a check with Docker (Linux amd64/arm64):
 
 ```sh
@@ -24,24 +19,31 @@ docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
   ghcr.io/zewelor/marketwatch:latest check --dry-run
 ```
 
-`DB_HOST` must be reachable from inside the container. The default port is
-`5432` and the default TLS mode is `require`. Use `DB_SSLMODE=disable` for a
-local database without TLS.
+To send alerts, remove `--dry-run` and add `--env PUSHOVER_APP_TOKEN` and
+`--env PUSHOVER_USER_KEY`. Pass secrets through the environment.
 
-To send alerts, pass `--env PUSHOVER_APP_TOKEN --env PUSHOVER_USER_KEY` to Docker
-and remove `--dry-run`. Dry-run reads state and previews the check without
-migrating the table, writing state, sending alerts, or pinging Healthchecks.
-If `quote_observation` exists, dry-run requires permission to read it.
-Pass secrets through your environment. Optionally pass
-`--env HEALTHCHECKS_PING_URL` to monitor scheduled runs.
+### Environment variables
 
-Pushover alerts use normal priority (`0`) and expire after 86400 seconds
-(24 hours) by default. To change the form field `ttl`, pass
-`--env PUSHOVER_TTL_SECONDS=3600` for one hour, for example. Set it to a
-positive decimal integer in seconds. Empty, malformed, zero, or negative
-values fail the check before delivery, including validation during dry-run.
-The setting applies to each send, including retries, and leaves Marketwatch's
-pending alert lifetime unchanged.
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `DB_HOST`, `DB_NAME` | Required | PostgreSQL host and database |
+| `DB_USER`, `DB_PASSWORD` | Required | PostgreSQL credentials |
+| `DB_PORT` | `5432` | PostgreSQL port |
+| `DB_SSLMODE` | `require` | TLS mode (`disable` for local use without TLS) |
+| `PUSHOVER_APP_TOKEN`, `PUSHOVER_USER_KEY` | Required for sends | Pushover credentials |
+| `PUSHOVER_TTL_SECONDS` | `86400` (24 h) | Alert lifetime in seconds (positive integer) |
+| `HEALTHCHECKS_PING_URL` | Off | Healthchecks URL for scheduled runs |
+| `MARKETWATCH_CONFIG` | `/config/config.yaml` | Rules file (`--config`) |
+| `MARKETWATCH_DRY_RUN` | `false` | Preview only (`--dry-run`) |
+
+Dry runs validate TTL and read state, including `quote_observation` if present.
+They skip migrations, writes, alerts and Healthchecks pings.
+
+### Running checks
+
+The PostgreSQL role needs read/write access to `public.marketwatch_state`,
+permission to create it on first use and permission to add `quote_observation`
+when upgrading from versions without freeze detection.
 
 Schedule `marketwatch check` without overlapping runs. Collect its JSON logs
 and treat a nonzero exit as a failed check. Back up `public.marketwatch_state`
@@ -67,7 +69,7 @@ Healthchecks is configured. It skips new alert decisions while continuing to
 retry or expire pending deliveries. Changed quotes allow normal rule
 evaluation to resume.
 
-With Go 1.27.4, run from source with
+To run from source with the Go version in [mise.toml](mise.toml), use
 `go run ./cmd/marketwatch check --config config.yaml --dry-run`.
 
 ## Rules
@@ -109,8 +111,7 @@ When installing golangci-lint manually, put the exact release from
 `just test` runs the Go suite with the race detector and a disposable PostgreSQL
 fixture. Invocations by the same user on the same host wait for the fixture lock,
 including across checkouts. Test logs and state snapshots are in `artifacts/e2e/`.
-The local Pushover fixture checks the posted default TTL and an override on
-retry, verifies normal priority, and checks that invalid values block delivery.
+Pushover tests cover normal priority, default TTL, retry overrides and invalid TTLs.
 Freeze scenarios use a controlled clock and local HTTP servers to verify the
 hourly threshold, clock rollback even after a failed fetch, gaps, retry and
 expiry, recovery, counter overflow, Healthchecks `/fail`, schema migration,
