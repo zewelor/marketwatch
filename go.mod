@@ -3,7 +3,7 @@ module marketwatch
 go 1.27.5
 
 require (
-	github.com/jackc/pgx/v5 v5.13.0
+	github.com/jackc/pgx/v5 v5.14.0
 	github.com/urfave/cli/v3 v3.16.3
 	go.yaml.in/yaml/v4 v4.0.0
 )
