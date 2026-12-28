@@ -46,6 +46,13 @@ func TestCatalogRefreshSequence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o644 {
+		t.Fatalf("catalog permissions = %04o, want 0644", perm)
+	}
 	entries, err := catalog.Parse(data)
 	if err != nil {
 		t.Fatal(err)
@@ -176,6 +183,13 @@ func TestRefreshAcceptsValidUnicodeReplacementCharacter(t *testing.T) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o644 {
+		t.Fatalf("catalog permissions = %04o, want 0644", perm)
 	}
 	entries, err := catalog.Parse(data)
 	if err != nil || len(entries) != 4 || entries[1].Symbol != "�" || entries[2].Symbol != "😀" || entries[3].Symbol != `\ud800` {

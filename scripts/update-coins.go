@@ -161,6 +161,10 @@ func writeAtomically(path string, data []byte) error {
 		file.Close()
 		return err
 	}
+	if err := file.Chmod(0o644); err != nil {
+		file.Close()
+		return err
+	}
 	if err := file.Sync(); err != nil {
 		file.Close()
 		return err

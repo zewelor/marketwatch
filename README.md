@@ -94,6 +94,11 @@ or at zero for thresholds of 0.5% or less. Price rules rearm once the price
 moves more than 0.5% of the threshold back past the triggering level. Failed
 sends are retried on later checks and expire after three hours.
 
+Once Pushover accepts a notification, Marketwatch allows up to five seconds
+to save that result in PostgreSQL, even if it receives SIGTERM. If the save
+fails or the process is killed before the commit, the next check may send
+the notification again.
+
 ## Verify locally
 
 Requires Docker Compose, `flock`, and `mise`. [mise.toml](mise.toml) pins Go
@@ -112,6 +117,8 @@ When installing golangci-lint manually, put the exact release from
 fixture. Invocations by the same user on the same host wait for the fixture lock,
 including across checkouts. Test logs and state snapshots are in `artifacts/e2e/`.
 Pushover tests cover normal priority, default TTL, retry overrides and invalid TTLs.
+An end-to-end test cancels a check immediately after Pushover accepts a
+notification and verifies that the next check sends only the remaining alerts.
 Freeze scenarios use a controlled clock and local HTTP servers to verify the
 hourly threshold, clock rollback even after a failed fetch, gaps, retry and
 expiry, recovery, counter overflow, Healthchecks `/fail`, schema migration,

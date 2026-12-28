@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
@@ -416,4 +417,45 @@ func TestE2ECommitResponseLostAfterAcceptedSend(t *testing.T) {
 			t.Fatalf("retry left pending notification %s", key)
 		}
 	}
+}
+
+type cancelOnLogHandler struct {
+	slog.Handler
+	msg    string
+	cancel context.CancelFunc
+}
+
+func (h cancelOnLogHandler) Handle(ctx context.Context, r slog.Record) error {
+	err := h.Handler.Handle(ctx, r)
+	if r.Message == h.msg {
+		h.cancel()
+	}
+	return err
+}
+
+func TestE2ESavesAcceptedSendAfterContextCanceled(t *testing.T) {
+	h := newHarness(t, fourRules)
+	h.prices("100", "5", "0", "50", "0", "-10")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// Cancel synchronously after Pushover 200 acceptance and immediately before
+	// store.save, avoiding any race with the first HTTP response read.
+	h.runner.Logger = slog.New(cancelOnLogHandler{
+		Handler: h.runner.Logger.Handler(),
+		msg:     "pushover_accepted",
+		cancel:  cancel,
+	})
+	err := h.runner.Run(ctx, h.options)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled on remaining sends, got %v", err)
+	}
+	h.sent(1)
+	firstKey := ruleKey("90", "above", 100, "")
+	if h.state().Rules[firstKey].Pending != nil {
+		t.Fatal("accepted notification remained pending after cancellation")
+	}
+
+	h.runner.Logger = slog.New(slog.NewJSONHandler(&h.logs, nil))
+	h.run(false)
+	h.sent(4)
 }
