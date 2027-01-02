@@ -69,7 +69,7 @@ Healthchecks is configured. It skips new alert decisions while continuing to
 retry or expire pending deliveries. Changed quotes allow normal rule
 evaluation to resume.
 
-To run from source with the Go version in [mise.toml](mise.toml), use
+To run from source with Go installed, use
 `go run ./cmd/marketwatch check --config config.yaml --dry-run`.
 
 ## Rules
@@ -101,8 +101,8 @@ the notification again.
 
 ## Verify locally
 
-Requires Docker Compose, `flock`, and `mise`. [mise.toml](mise.toml) pins Go
-and selects the latest releases of `just` and `droast`. [.tool-versions](.tool-versions)
+Install Go at or above the minimum in [go.mod](go.mod), Docker Compose,
+`flock`, and `mise`. [mise.toml](mise.toml) selects the latest releases of `just` and `droast`. [.tool-versions](.tool-versions)
 pins golangci-lint.
 
 ```sh
